@@ -1227,13 +1227,34 @@ function attivitaGiorno(ds){
   return out.filter(x => x.kcal > 0);
 }
 function calcTarget(E){ const o = S.nutri.override || {}; const p = o.proteine || E.proteine, g = o.grassi || E.grassi; return { kcal: E.kcal, proteine: p, grassi: g, carboidrati: Math.max(60, Math.round((E.kcal - p * 4 - g * 9) / 4)) }; }
+/* promemoria del peso: dopo 30 giorni un avviso, dopo 60 le calorie dinamiche si spengono (si riaccendono da sole quando registri il peso) */
+function pesoCheck(){
+  try {
+    if (UI.sheet || LIVE || CLX || !S.profilo || !S.profilo.onboarded) return;
+    const pe = latestPesoEntry(); if (!pe || !pe.data) return;
+    const gg = daysBetween(parseDate(pe.data), new Date()); if (gg < 30) return;
+    const ult = S.pesoRem && S.pesoRem.data; if (ult && daysBetween(parseDate(ult), new Date()) < 7) return;
+    const prima = dinamicoOn(); let spenta = false;
+    if (gg >= 60 && prima) { S.nutri.dinamico = false; S.nutri.dinAuto = true; spenta = true; }
+    S.pesoRem = { data: isoDate(new Date()) }; save();
+    UI.sheet = { k: 'pesorem', d: { gg, spenta, off: gg >= 60 && !prima, din: prima, kcal: S.nutri.target ? S.nutri.target.kcal : 0 } }; render();
+  } catch(e) { console.warn(e); }
+}
 function dinamicoOn(){ return S.nutri.dinamico != null ? !!S.nutri.dinamico : /calcolat|stima/.test(S.nutri.fonte || ''); }
+function extraMedio(fattore){
+  if (UI.xmC && UI.xmC.t > Date.now() - 30000 && UI.xmC.f === fattore) return UI.xmC.v;
+  const oggi = isoDate(new Date()); let s = 0; for (let i = 1; i <= 28; i++) s += attivitaGiorno(addDays(oggi, -i)).reduce((a, x) => a + x.kcal, 0);
+  let v = Math.round(s * fattore / 28 / 10) * 10;
+  if (!(s > 0)) { const n = clamp(Math.round(num((S.dati || {}).allenamenti) || 0), 0, 14); v = Math.round(n * 4 * (latestPeso() || 70) * fattore / 7 / 10) * 10; }
+  UI.xmC = { t: Date.now(), f: fattore, v }; return v;
+}
 function targetFor(ds){
   const T = S.nutri.target; if (!T) return null;
   if (!dinamicoOn()) return Object.assign({}, T, { base: T.kcal, extra: 0, att: [], din: false });
   const E = energia(); const calc = E && /calcolat|stima/.test(S.nutri.fonte || '');
-  const base = calc ? E.kcalRiposo : (E && E.kcal ? Math.round(T.kcal * E.kcalRiposo / E.kcal / 10) * 10 : T.kcal); const ob = (S.dati || {}).obiettivo || 'mantenere';
-  const fattore = obFo(ob); const att = attivitaGiorno(ds);
+  const ob = (S.dati || {}).obiettivo || 'mantenere'; const fattore = obFo(ob);
+  /* calcolati dai dati: la base è il giorno di riposo. Inseriti a mano: il numero è la media della settimana (allenamenti compresi), quindi la base è quella media meno l'extra medio dei giorni di allenamento */
+  const base = calc ? E.kcalRiposo : T.kcal - extraMedio(fattore); const att = attivitaGiorno(ds);
   const extra = Math.round(att.reduce((a, x) => a + x.kcal, 0) * fattore / 10) * 10; const kcal = base + extra;
   return { kcal, proteine: T.proteine, grassi: T.grassi, carboidrati: Math.max(60, Math.round((kcal - T.proteine * 4 - T.grassi * 9) / 4)), base, extra, att, din: true, fattore, calc, ob };
 }
@@ -5919,6 +5940,12 @@ function renderSheet(){
     case 'qualita': return sheetQualita();
     case 'obgen': return sheetObgen(d);
     case 'kcalday': return sheetKcalDay();
+    case 'pesorem': {
+      const t = d.spenta ? 'Calorie dinamiche spente' : 'Aggiorna il peso';
+      const x = d.spenta ? 'Non registri il peso da ' + d.gg + ' giorni. Con un peso così vecchio le calorie dinamiche sarebbero calcolate su dati non più veri e potrebbero portarti fuori strada, quindi le ho spente: da ora vale il tuo obiettivo fisso' + (d.kcal ? ' di ' + fmtK(d.kcal) + ' kcal' : '') + '. Appena registri il peso le riaccendo da sole.'
+        : d.off ? 'Sono ' + d.gg + ' giorni che non registri il peso. Le calorie dinamiche restano spente finché non lo aggiorni: ci vogliono 10 secondi, meglio al mattino a digiuno.'
+        : 'Sono passati ' + d.gg + ' giorni dall\'ultima pesata. Il peso è la base del calcolo di calorie e proteine: pesati domattina a digiuno e registralo.' + (d.din ? ' Se arrivi a 60 giorni senza aggiornarlo, spengo le calorie dinamiche perché i numeri non sarebbero più affidabili.' : '');
+      return '<h2>' + t + '</h2><p class="muted" style="margin:0;line-height:1.5">' + esc(x) + '</p><div class="grid2"><button type="button" class="btn" data-a="closesheet">Più tardi</button><button type="button" class="btn pri" data-a="sheet" data-k="peso">Registra il peso</button></div>'; }
     case 'peso': { const pe = latestPesoEntry();
       return '<h2>Aggiorna il peso</h2><form data-form="peso" class="stack" style="gap:12px" novalidate><div class="grid2"><div class="field"><label for="pw-d">Data</label><input id="pw-d" type="date" name="data" class="input" value="' + isoDate(new Date()) + '" max="' + isoDate(new Date()) + '"></div><div class="field"><label for="pw-k">Peso (kg)</label><input id="pw-k" name="peso" class="input mono" inputmode="decimal" value="' + (pe ? numIn(pe.peso) : '') + '"></div></div><span class="tiny muted">Meglio sempre alla stessa ora, al mattino. Il fabbisogno si aggiorna da solo.</span><div class="grid2">' + close + '<button class="btn pri" type="submit">Salva</button></div></form>'; }
     case 'invita': { const txt = inviteText(d.nome || ''); const code = inviteCode();
@@ -6338,7 +6365,7 @@ const A = {
     if (!w) { if (v <= 0) return; w = { id: rid(), pasto: 'bevande', fonte: 'bevanda', tipo: 'acqua', nome: 'Acqua', ml: 0 }; TRACKED.forEach(x => { w[x] = 0; }); l.push(w); }
     w.ml = Math.max(0, (+w.ml || 0) + v); w.quantita = w.ml + ' ml'; setFood(d2, w.ml ? l : l.filter(i => i !== w)); render(); },
   bevstep(ds){ keepSheet(); const d = sheetD(); d.draft = d.draft || {}; d.draft.t = d.draft.t || d.t || 'caffe'; d.draft.n = String(Math.max(0.5, Math.round(((num(d.draft.n) || 1) + +ds.v) * 2) / 2)); render(); },
-  toggledin(){ S.nutri.dinamico = !dinamicoOn(); save(); toast(S.nutri.dinamico ? 'Le calorie seguono gli allenamenti del giorno' : 'Calorie fisse ogni giorno'); render(); },
+  toggledin(){ S.nutri.dinamico = !dinamicoOn(); S.nutri.dinAuto = false; save(); toast(S.nutri.dinamico ? 'Le calorie seguono gli allenamenti del giorno' : 'Calorie fisse ogni giorno'); render(); },
   importgo(){ return AI.importgo(); }, importuse(ds){ return AI.importuse(ds); }, importback(){ return AI.importback(); },
   obpick(ds, el){ const d = sheetD(); d.sel = d.sel || []; const i = d.sel.indexOf(ds.v); if (i >= 0) d.sel.splice(i, 1); else d.sel.push(ds.v); el.setAttribute('aria-pressed', String(i < 0)); },
   guidago(){ return guidaGo(); },
@@ -6701,7 +6728,8 @@ const FORMS = {
   },
   peso(fd){ const p = num(fd.get('peso')); const ds = fd.get('data') || isoDate(new Date()); if (!(p >= 30 && p <= 300)) { toast('Controlla il peso'); return; } S.pesi = (S.pesi || []).filter(x => x.data !== ds).concat([{ id: rid(), data: ds, peso: p }]);
     const E = energia(); if (E && /calcolat|stima/.test(S.nutri.fonte || '')) S.nutri.target = calcTarget(E);
-    save(); UI.sheet = null; toast('Peso salvato'); render(); pushSummary(); },
+    let riacc = false; { const pe = latestPesoEntry(); if (S.nutri.dinAuto && pe && daysBetween(parseDate(pe.data), new Date()) < 30) { S.nutri.dinamico = true; S.nutri.dinAuto = false; riacc = true; } }
+    save(); UI.sheet = null; toast(riacc ? 'Peso salvato · calorie dinamiche di nuovo accese' : 'Peso salvato'); render(); pushSummary(); },
   goal(fd, f){
     const nome = String(fd.get('nome') || '').trim(); if (!nome) { toast('Dagli un nome'); return; }
     const tipo = fd.get('tipo') === 'traguardo' ? 'traguardo' : 'abitudine'; const qta = num(fd.get('qta'));
@@ -6845,6 +6873,7 @@ async function boot(){
   SH.dalpt = null; PTSESS = null; loadDalpt();
   if (S.profilo.ruolo && S.profilo.onboarded) { const p = go(LIVE && !LIVE.bg ? 'sessione' : ROOT_ROUTES[S.profilo.ruolo]); if (!LIVE && S.profilo.ruolo === 'cliente' && !S.guida && !S.guidaVista) Promise.resolve(p).then(() => { S.guidaVista = 1; save(); if (!UI.sheet) { UI.sheet = { k: 'obgen', d: { primo: 1 } }; render(); } }); }
   else render();
+  setTimeout(pesoCheck, 2500);
 }
 boot();
 })();
